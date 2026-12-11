@@ -1,0 +1,8 @@
+FROM postgres:19-trixie
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-19-wal2json postgresql-19-decoderbufs \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY config-files/postgresql-19.conf /etc/postgresql/postgresql.conf
+COPY docker-entrypoint-initdb.d/ /docker-entrypoint-initdb.d/
