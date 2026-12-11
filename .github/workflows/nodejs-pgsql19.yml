@@ -1,0 +1,67 @@
+# This workflow will do a clean installation of node dependencies, cache/restore them, build the source code and run tests across different versions of node
+# For more information see: https://help.github.com/actions/language-and-framework-guides/using-nodejs-with-github-actions
+
+name: Node.js(22,24,26) w/Postgres 19
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+
+permissions:
+  checks: write
+  contents: read
+  pull-requests: write
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        node-version: [22, 24, 26]
+
+    env:
+      POSTGRES_HOST: 127.0.0.1
+      POSTGRES_PORT: "54320"
+      COMPOSE_FILE: infra/docker-pg-logical-replication/docker-compose-pgsql19.yml
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Use Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: 'npm'
+    - name: Info
+      run: |
+          echo "Node version: $(node -v)"
+          echo "NPM version: $(npm -v)"
+          echo "NPM cache: $(npm config get cache)"
+    - name: Install/Build
+      run: |
+        npm ci
+        npm run build
+    - name: Start PostgreSQL 19
+      run: docker compose up --build --wait
+    - name: Test
+      run: npm test
+    - uses: phoenix-actions/test-reporting@v8
+      # Fork PR tokens cannot create checks; the Test step still determines the result.
+      if: >-
+        (success() || failure()) &&
+        (github.event_name != 'pull_request' ||
+         github.event.pull_request.head.repo.full_name == github.repository)
+      id: test-report
+      with:
+        name: JEST Tests (${{ matrix.node-version }}, Postgres 19)
+        path: junit.xml
+        reporter: jest-junit
+        token: ${{ secrets.GITHUB_TOKEN }}
+    - name: PostgreSQL logs
+      if: failure()
+      run: docker compose logs postgres
+    - name: Stop PostgreSQL
+      if: always()
+      run: docker compose down --volumes

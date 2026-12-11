@@ -1,0 +1,19 @@
+name: pg-logical-replication-pgsql19
+
+services:
+  postgres:
+    build:
+      context: ./image
+      dockerfile: Dockerfile-pgsql19
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgrespw
+      POSTGRES_DB: playground
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-54320}:5432"
+    healthcheck:
+      # Use TCP so the temporary initdb server cannot pass the readiness check.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "playground"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
