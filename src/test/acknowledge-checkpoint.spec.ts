@@ -195,9 +195,11 @@ describe.each(['wal2json', 'pgoutput'] as const)('manual ACK checkpoints (%s)', 
   ])('$name', async (scenario) => {
     const { legacy, adjustment, checkpointOffset, replay } = scenario;
     const initialCheckpoint = await checkpoint();
-    const first = await start(legacy);
+    // Commit both transactions after slot creation but before subscribing so the
+    // checkpoint test does not depend on a WAL sender wakeup between commits.
     await client.query(`INSERT INTO ${table} VALUES (1)`);
     await client.query(`INSERT INTO ${table} VALUES (2)`);
+    const first = await start(legacy);
     await waitFor(() => first.transactions.length === 2, 'two committed transactions');
     expect(first.transactions.map((transaction) => transaction.ids)).toEqual([[1], [2]]);
     expect(await checkpoint()).toBe(initialCheckpoint);
