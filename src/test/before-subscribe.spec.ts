@@ -1,4 +1,4 @@
-import { Client, escapeIdentifier } from 'pg';
+import { Client, Connection, escapeIdentifier } from 'pg';
 import { LogicalReplicationService, Pgoutput, PgoutputPlugin } from '../index.js';
 import { TestClientConfig } from './client-config.js';
 import { sleep } from './test-common.js';
@@ -98,3 +98,29 @@ it('accepts a query promise directly and preserves the explicit LSN', async () =
   await service.subscribe(plugin, slot, '1/2');
   expect(start.mock.calls[0][2]).toBe('1/2');
 });
+
+it('supports the #126 instance wrapper on the streaming session and warns once', async () => {
+  const warn = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  const start = jest.spyOn(plugin, 'start');
+  service = new LogicalReplicationService(TestClientConfig);
+  type PrivateClientMethod = () => Promise<[Client, Connection]>;
+  const exposed = service as unknown as { client: PrivateClientMethod };
+  const original = exposed.client.bind(service);
+  exposed.client = async () => {
+    const [client, connection] = await original();
+    await createSlot(client, { slotName: slot, pluginName: plugin.name });
+    return [client, connection];
+  };
+  for (let i = 0; i < 2; i++) {
+    const started = service.waitFor('start', 5000);
+    const stream = service.subscribe(plugin, slot);
+    await Promise.race([started, stream]);
+    expect(service.isStop()).toBe(false);
+    await service.stop();
+    await stream;
+    await expectDropped();
+  }
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('beforeSubscribe'), 'DeprecationWarning');
+}, 15000);

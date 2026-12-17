@@ -1,5 +1,10 @@
-import { Client } from 'pg';
-import { LogicalReplicationConfig, LogicalReplicationService, TestDecodingPlugin } from '../index.js';
+import { Client, Connection } from 'pg';
+import {
+  BeforeSubscribePosition,
+  LogicalReplicationConfig,
+  LogicalReplicationService,
+  TestDecodingPlugin,
+} from '../index.js';
 
 const plugin = new TestDecodingPlugin();
 let service: LogicalReplicationService;
@@ -103,4 +108,39 @@ it('validates an explicitly present undefined startLsn', async () => {
   const start = setup(() => ({ startLsn: undefined }));
   await expect(service.subscribe(plugin, 'slot')).rejects.toThrow(/Invalid/);
   expect(start).not.toHaveBeenCalled();
+});
+
+it('keeps normal subscriptions silent and warns once for a prototype override', async () => {
+  const warn = jest.spyOn(process, 'emitWarning').mockImplementation(() => {});
+  const start = setup();
+  await service.subscribe(plugin, 'slot');
+  expect(warn).not.toHaveBeenCalled();
+  const prototype = LogicalReplicationService.prototype as unknown as {
+    client(): Promise<[Client, Connection]>;
+  };
+  const wrapped = jest.spyOn(prototype, 'client');
+  await service.subscribe(plugin, 'slot');
+  await service.subscribe(plugin, 'slot');
+  expect(wrapped.mock.calls).toEqual([[], []]);
+  expect(start).toHaveBeenCalledTimes(3);
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('beforeSubscribe'), 'DeprecationWarning');
+});
+
+it('exposes a typed position and accepts callbacks with unrelated result types', () => {
+  const position: BeforeSubscribePosition = { startLsn: '1/2' };
+  // @ts-expect-error Explicit position annotations require a string even though hooks allow arbitrary values.
+  const invalid: BeforeSubscribePosition = { startLsn: 123 };
+  expect(invalid.startLsn).toBe(123);
+  const callbacks: LogicalReplicationConfig['beforeSubscribe'][] = [
+    () => position,
+    async () => ({ startLsn: '1/2', extra: true }),
+    (): unknown => null,
+    async (): Promise<unknown> => null,
+    () => Symbol(),
+    () => 1n,
+    () => {},
+    (client) => client.query('SHOW server_version_num'),
+  ];
+  expect(callbacks).toHaveLength(8);
 });

@@ -139,7 +139,7 @@ const service = new LogicalReplicationService({
     beforeSubscribe?: (
       client: Client,
       context: { slotName: string; pluginName: string }
-    ) => unknown;
+    ) => BeforeSubscribeResult | Promise<BeforeSubscribeResult>;
     acknowledge?: {
       /**
        * If the value is false, acknowledge must be done manually.
@@ -179,6 +179,17 @@ const service = new LogicalReplicationService({
 On every subscription the service connects a new `pg.Client`, awaits the optional hook,
 then starts replication on that same client. The service owns the client and closes it on
 `stop()`. Finish all setup queries inside the hook and leave the client open.
+
+The exported `BeforeSubscribeResult` type keeps `startLsn` visible in object literal
+completions while allowing unrelated results. For compile-time checks on the position,
+use the exported `BeforeSubscribePosition` interface, for example
+`return { startLsn: point } satisfies BeforeSubscribePosition`. An unannotated hook can
+return any value, so the service validates a supplied position at runtime.
+
+**Migrating from the #126 workaround.** Move the setup query from your private
+`client()` wrapper to `beforeSubscribe` and remove the wrapper. Overriding the private
+method on an instance or its prototype is deprecated and triggers a single
+`DeprecationWarning` per loaded copy of the library. Regular subscriptions are silent.
 
 This example assumes an existing publication named `my_pub` and a role with replication privileges.
 Use trusted slot and publication names. Quote both identifiers in the replication command with

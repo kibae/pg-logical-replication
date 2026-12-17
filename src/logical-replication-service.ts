@@ -6,12 +6,24 @@ export interface ReplicationClientConfig extends ClientConfig {
   replication: 'database';
 }
 
+/** Return this object to start at a fresh slot's consistent_point. */
+export interface BeforeSubscribePosition {
+  /** PostgreSQL WAL position such as "0/16B6C50". Conflicts with an explicit uptoLsn. */
+  startLsn: string;
+}
+
+// {} accepts every non-nullish value while preserving object literal suggestions.
+export type BeforeSubscribeResult = BeforeSubscribePosition | {} | null | undefined | void;
+
 export interface LogicalReplicationConfig {
-  /** Awaited before START_REPLICATION. Only objects containing startLsn select a new position. */
+  /**
+   * Awaited on each connected client before START_REPLICATION.
+   * Return { startLsn: string } to select a position. Results without startLsn are ignored.
+   */
   beforeSubscribe?: (
     client: Client,
     context: { slotName: string; pluginName: string }
-  ) => unknown;
+  ) => BeforeSubscribeResult | Promise<BeforeSubscribeResult>;
   acknowledge?: {
     /**
      * If the value is false, acknowledge must be done manually.
@@ -79,6 +91,23 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
   private closing: Promise<void> = Promise.resolve();
   private cancelSetup?: () => void;
 
+  private setupError?: (error: Error) => void;
+
+  /** @deprecated Use beforeSubscribe for setup on the replication connection. */
+  private async client(): Promise<[Client, Connection]> {
+    const client = new Client({ ...this.clientConfig, replication: 'database' } as ReplicationClientConfig);
+    this._client = client;
+    if (this.setupError) client.on('error', this.setupError);
+    await client.connect();
+    const connection = (client as Client & { connection: Connection }).connection;
+    if (this._client === client) this._connection = connection;
+    return [client, connection];
+  }
+
+  // Capture before callers can replace either the instance or prototype method.
+  private static readonly originalClient = LogicalReplicationService.prototype.client;
+  private static warnedAboutClient = false;
+
   private _stop: boolean = true;
   public isStop(): boolean {
     return this._stop;
@@ -92,6 +121,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
     ++this.generation;
     this.cancelSetup?.();
     this.cancelSetup = undefined;
+    this.setupError = undefined;
     this._stop = true;
     this._messageQueue = [];
     this._processing = false;
@@ -134,8 +164,13 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
     if (!current()) return this;
 
     try {
-      const client = new Client({ ...this.clientConfig, replication: 'database' } as ReplicationClientConfig);
-      this._client = client;
+      if (this.client !== LogicalReplicationService.originalClient && !LogicalReplicationService.warnedAboutClient) {
+        LogicalReplicationService.warnedAboutClient = true;
+        process.emitWarning(
+          'Overriding LogicalReplicationService.client() is deprecated. Use beforeSubscribe instead.',
+          'DeprecationWarning',
+        );
+      }
       // pg may leave connect() pending when end() interrupts the handshake.
       // Route setup errors through one promise even if a query rejects as well.
       let fail!: (error: Error) => void;
@@ -143,11 +178,10 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
         this.cancelSetup = resolve;
         fail = reject;
       });
-      client.on('error', fail);
-      await Promise.race([cancelled, client.connect()]);
-      if (!current()) return this;
-      const connection = (client as Client & { connection: Connection }).connection;
-      this._connection = connection;
+      this.setupError = fail;
+      const session = await Promise.race([cancelled, this.client()]);
+      if (!current() || !session) return this;
+      const [client, connection] = session;
 
       if (this.config.beforeSubscribe) {
         const result = await Promise.race([
@@ -163,6 +197,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
         }
       }
       this.cancelSetup = undefined;
+      this.setupError = undefined;
       client.off('error', fail);
       client.on('error', (e) => this.emit('error', e));
       this._lastLsn = uptoLsn || this._lastLsn;
