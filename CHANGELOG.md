@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.7.0 (Unreleased)
+
+- Add an optional `beforeSubscribe` hook to prepare each replication connection and select a starting LSN, enabling temporary logical replication slots (#126).
+- If you wrapped the private `client()` method as in #126, move your setup query to `beforeSubscribe` and remove the wrapper.
+  Overriding the method on an instance or its prototype now triggers one `DeprecationWarning` per loaded copy of the library.
+
 ## v2.6.0 (Unreleased)
 
 ### Breaking Changes

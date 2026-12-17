@@ -136,6 +136,10 @@ const service = new LogicalReplicationService({
    * https://github.com/kibae/pg-logical-replication/blob/main/src/logical-replication-service.ts#L9
    */
   config? : Partial<{
+    beforeSubscribe?: (
+      client: Client,
+      context: { slotName: string; pluginName: string }
+    ) => BeforeSubscribeResult | Promise<BeforeSubscribeResult>;
     acknowledge?: {
       /**
        * If the value is false, acknowledge must be done manually.
@@ -169,6 +173,34 @@ const service = new LogicalReplicationService({
   via [pg_create_logical_replication_slot](https://www.postgresql.org/docs/current/logicaldecoding-walsender.html)
   function.
 - `uptoLsn` (optional) The starting point of the data to be streamed.
+
+#### Temporary slots with `beforeSubscribe` (2.7.0)
+
+On each subscription, the service awaits `beforeSubscribe` on the same connection that will stream changes.
+This PostgreSQL 15+ example creates a temporary slot for an existing publication, `my_pub`.
+See the [runnable example](examples/temporary-slot.cjs) for version-specific syntax.
+
+```typescript
+import { escapeIdentifier } from 'pg';
+import { LogicalReplicationService, PgoutputPlugin } from 'pg-logical-replication';
+
+const service = new LogicalReplicationService(dbConfig, {
+  async beforeSubscribe(client, { slotName, pluginName }) {
+    const result = await client.query(
+      `CREATE_REPLICATION_SLOT ${escapeIdentifier(slotName)} TEMPORARY
+       LOGICAL ${escapeIdentifier(pluginName)} (SNAPSHOT 'nothing')`
+    );
+    return { startLsn: result.rows[0].consistent_point };
+  },
+});
+const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: ['my_pub'] });
+service.on('data', (lsn, message) => console.log(lsn, message));
+await service.subscribe(plugin, 'my_temp_slot');
+```
+
+- Return `{ startLsn }` to start at the new slot's `consistent_point`. Passing `uptoLsn` as well fails setup.
+- On setup failure, the service closes the connection, notifies `error` listeners once and rejects `subscribe()`. Catch the rejection even with a listener.
+- **Changes made while disconnected are lost to this stream.** PostgreSQL drops the slot when the session ends.
 
 ### 3-3. `acknowledge(lsn: string): Promise<boolean>`
 
