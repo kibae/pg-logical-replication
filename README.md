@@ -176,24 +176,9 @@ const service = new LogicalReplicationService({
 
 #### Temporary slots with `beforeSubscribe` (2.7.0)
 
-On every subscription the service connects a new `pg.Client`, awaits the optional hook,
-then starts replication on that same client. The service owns the client and closes it on
-`stop()`. Finish all setup queries inside the hook and leave the client open.
-
-The exported `BeforeSubscribeResult` type keeps `startLsn` visible in object literal
-completions while allowing unrelated results. For compile-time checks on the position,
-use the exported `BeforeSubscribePosition` interface, for example
-`return { startLsn: point } satisfies BeforeSubscribePosition`. An unannotated hook can
-return any value, so the service validates a supplied position at runtime.
-
-**Migrating from the #126 workaround.** Move the setup query from your private
-`client()` wrapper to `beforeSubscribe` and remove the wrapper. Overriding the private
-method on an instance or its prototype is deprecated and triggers a single
-`DeprecationWarning` per loaded copy of the library. Regular subscriptions are silent.
-
-This example assumes an existing publication named `my_pub` and a role with replication privileges.
-Use trusted slot and publication names. Quote both identifiers in the replication command with
-`escapeIdentifier` because query parameters cannot represent identifiers.
+On each subscription, the service awaits `beforeSubscribe` on the same connection that will stream changes.
+This PostgreSQL 15+ example creates a temporary slot for an existing publication, `my_pub`.
+See the [runnable example](examples/temporary-slot.cjs) for version-specific syntax.
 
 ```typescript
 import { escapeIdentifier } from 'pg';
@@ -201,42 +186,21 @@ import { LogicalReplicationService, PgoutputPlugin } from 'pg-logical-replicatio
 
 const service = new LogicalReplicationService(dbConfig, {
   async beforeSubscribe(client, { slotName, pluginName }) {
-    const version = await client.query('SHOW server_version_num');
-    const snapshot = Number(version.rows[0].server_version_num) >= 150000
-      ? "(SNAPSHOT 'nothing')"
-      : 'NOEXPORT_SNAPSHOT';
     const result = await client.query(
       `CREATE_REPLICATION_SLOT ${escapeIdentifier(slotName)} TEMPORARY
-       LOGICAL ${escapeIdentifier(pluginName)} ${snapshot}`
+       LOGICAL ${escapeIdentifier(pluginName)} (SNAPSHOT 'nothing')`
     );
     return { startLsn: result.rows[0].consistent_point };
   },
 });
-
 const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: ['my_pub'] });
 service.on('data', (lsn, message) => console.log(lsn, message));
 await service.subscribe(plugin, 'my_temp_slot');
 ```
 
-The [runnable example](examples/temporary-slot.cjs) disables snapshot export using
-[PostgreSQL 14 syntax](https://www.postgresql.org/docs/14/protocol-replication.html)
-or the [PostgreSQL 15+ option list](https://www.postgresql.org/docs/15/protocol-replication.html).
-The returned `consistent_point` is the new slot's starting LSN. PostgreSQL drops the temporary
-slot when the session ends. **Changes made while disconnected are missed** when you subscribe
-again. Use a persistent slot if you need to resume across disconnects.
-
-- A synchronous or asynchronous hook may return any value. The service awaits the result
-  and ignores `undefined`, `null`, primitives and objects without `startLsn` (including a
-  typical `pg.QueryResult`). In those cases it uses the explicit `uptoLsn`, the last
-  remembered LSN, or `0/00000000`, in that order.
-- Only a non-null object containing `startLsn` overrides the remembered position.
-  Extra fields are allowed. Supplying both `uptoLsn` and
-  `startLsn`, or returning an invalid LSN, fails setup.
-- If setup throws or rejects, the service closes the connection, emits one `error` event
-  when a listener is registered, and rejects `subscribe()` with the error. Catch the promise
-  even when listening for errors. The `start` event signals that streaming has begun.
-- Calling `stop()` or subscribing again during setup cancels that subscription. The service
-  ignores late hook results. Any other work the hook started may still run.
+- Return `{ startLsn }` to start at the new slot's `consistent_point`. Passing `uptoLsn` as well fails setup.
+- On setup failure, the service closes the connection, notifies `error` listeners once and rejects `subscribe()`. Catch the rejection even with a listener.
+- **Changes made while disconnected are lost to this stream.** PostgreSQL drops the slot when the session ends.
 
 ### 3-3. `acknowledge(lsn: string): Promise<boolean>`
 

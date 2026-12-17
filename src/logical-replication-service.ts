@@ -12,13 +12,26 @@ export interface BeforeSubscribePosition {
   startLsn: string;
 }
 
-// {} accepts every non-nullish value while preserving object literal suggestions.
+/**
+ * The `{}` alternative accepts any non-nullish value while preserving `startLsn`
+ * suggestions in synchronous and asynchronous object literal returns.
+ * For compile-time checking, use `return { startLsn: point } satisfies BeforeSubscribePosition`.
+ * The service validates the LSN at runtime because the hook accepts arbitrary results.
+ */
 export type BeforeSubscribeResult = BeforeSubscribePosition | {} | null | undefined | void;
 
 export interface LogicalReplicationConfig {
   /**
-   * Awaited on each connected client before START_REPLICATION.
-   * Return { startLsn: string } to select a position. Results without startLsn are ignored.
+   * Runs after each connection opens and before START_REPLICATION on that client.
+   * Await all setup queries and leave the service-owned client open.
+   *
+   * Only a non-null object containing `startLsn` selects a new position. Extra fields are allowed.
+   * Other results, including a typical pg.QueryResult, preserve the explicit `uptoLsn`,
+   * the remembered LSN or the default `0/00000000`, in that order.
+   * An invalid LSN or a conflict with `uptoLsn` fails setup.
+   *
+   * Calling stop() or subscribing again cancels pending setup. The service ignores late
+   * results and rejections, but work started by the hook may continue.
    */
   beforeSubscribe?: (
     client: Client,
