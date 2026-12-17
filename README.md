@@ -139,7 +139,7 @@ const service = new LogicalReplicationService({
     beforeSubscribe?: (
       client: Client,
       context: { slotName: string; pluginName: string }
-    ) => void | { startLsn: string } | Promise<void | { startLsn: string }>;
+    ) => unknown;
     acknowledge?: {
       /**
        * If the value is false, acknowledge must be done manually.
@@ -214,9 +214,12 @@ The returned `consistent_point` is the new slot's starting LSN. PostgreSQL drops
 slot when the session ends. **Changes made while disconnected are missed** when you subscribe
 again. Use a persistent slot if you need to resume across disconnects.
 
-- A synchronous or asynchronous hook may return nothing. The service then uses the explicit
-  `uptoLsn`, the last remembered LSN, or `0/00000000`, in that order.
-- Returning `{ startLsn }` overrides the remembered position. Supplying both `uptoLsn` and
+- A synchronous or asynchronous hook may return any value. The service awaits the result
+  and ignores `undefined`, `null`, primitives and objects without `startLsn` (including a
+  typical `pg.QueryResult`). In those cases it uses the explicit `uptoLsn`, the last
+  remembered LSN, or `0/00000000`, in that order.
+- Only a non-null object containing `startLsn` overrides the remembered position.
+  Extra fields are allowed. Supplying both `uptoLsn` and
   `startLsn`, or returning an invalid LSN, fails setup.
 - If setup throws or rejects, the service closes the connection, emits one `error` event
   when a listener is registered, and rejects `subscribe()` with the error. Catch the promise

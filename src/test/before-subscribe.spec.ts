@@ -89,3 +89,12 @@ it('rejects once and releases the slot when setup fails', async () => {
   expect(start).not.toHaveBeenCalled();
   await expectDropped();
 });
+
+it('accepts a query promise directly and preserves the explicit LSN', async () => {
+  const start = jest.spyOn(plugin, 'start').mockResolvedValue(undefined);
+  service = new LogicalReplicationService(TestClientConfig, {
+    beforeSubscribe: (client) => client.query('SHOW server_version_num'),
+  });
+  await service.subscribe(plugin, slot, '1/2');
+  expect(start.mock.calls[0][2]).toBe('1/2');
+});

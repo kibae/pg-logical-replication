@@ -85,3 +85,22 @@ it('settles a subscription stopped during the connection handshake', async () =>
   await stream;
   expect(start).not.toHaveBeenCalled();
 });
+
+it.each([undefined, null, false, 42, '0/FF', { rows: [] }])('ignores unrelated results (%p)', async (result) => {
+  const start = setup(() => result);
+  await service.subscribe(plugin, 'slot', '1/2');
+  await service.subscribe(plugin, 'slot');
+  expect(start.mock.calls.map((call) => call[2])).toEqual(['1/2', '1/2']);
+});
+
+it('reads startLsn from an async result with extra fields', async () => {
+  const start = setup(async () => ({ startLsn: '3/4', rows: [] }));
+  await service.subscribe(plugin, 'slot');
+  expect(start.mock.calls[0][2]).toBe('3/4');
+});
+
+it('validates an explicitly present undefined startLsn', async () => {
+  const start = setup(() => ({ startLsn: undefined }));
+  await expect(service.subscribe(plugin, 'slot')).rejects.toThrow(/Invalid/);
+  expect(start).not.toHaveBeenCalled();
+});

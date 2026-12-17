@@ -7,11 +7,11 @@ export interface ReplicationClientConfig extends ClientConfig {
 }
 
 export interface LogicalReplicationConfig {
-  /** Runs on each new replication client before START_REPLICATION. */
+  /** Awaited before START_REPLICATION. Only objects containing startLsn select a new position. */
   beforeSubscribe?: (
     client: Client,
     context: { slotName: string; pluginName: string }
-  ) => void | { startLsn: string } | Promise<void | { startLsn: string }>;
+  ) => unknown;
   acknowledge?: {
     /**
      * If the value is false, acknowledge must be done manually.
@@ -155,9 +155,9 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
           this.config.beforeSubscribe(client, { slotName, pluginName: plugin.name }),
         ]);
         if (!current()) return this;
-        if (result !== undefined) {
+        if (result !== null && typeof result === 'object' && 'startLsn' in result) {
           if (uptoLsn !== undefined) throw new Error('Cannot specify both uptoLsn and beforeSubscribe startLsn');
-          if (typeof result?.startLsn !== 'string' || !/^[0-9a-f]{1,8}\/[0-9a-f]{1,8}$/i.test(result.startLsn))
+          if (typeof result.startLsn !== 'string' || !/^[0-9a-f]{1,8}\/[0-9a-f]{1,8}$/i.test(result.startLsn))
             throw new Error('Invalid beforeSubscribe startLsn');
           uptoLsn = result.startLsn;
         }
