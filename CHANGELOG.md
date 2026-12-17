@@ -1,5 +1,9 @@
 # Changelog
 
+## v2.7.0 (Unreleased)
+
+- Add an optional `beforeSubscribe` hook to prepare each replication connection and select a starting LSN, enabling temporary logical replication slots (#126).
+
 ## v2.6.0 (Unreleased)
 
 ### Breaking Changes

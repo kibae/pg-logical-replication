@@ -7,6 +7,11 @@ export interface ReplicationClientConfig extends ClientConfig {
 }
 
 export interface LogicalReplicationConfig {
+  /** Runs on each new replication client before START_REPLICATION. */
+  beforeSubscribe?: (
+    client: Client,
+    context: { slotName: string; pluginName: string }
+  ) => void | { startLsn: string } | Promise<void | { startLsn: string }>;
   acknowledge?: {
     /**
      * If the value is false, acknowledge must be done manually.
@@ -50,6 +55,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
   constructor(public readonly clientConfig: ClientConfig, config?: Partial<LogicalReplicationConfig>) {
     super();
     this.config = {
+      beforeSubscribe: config?.beforeSubscribe,
       acknowledge: {
         auto: true,
         timeoutSeconds: 10,
@@ -69,22 +75,9 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
 
   private _client: Client | null = null;
   private _connection: Connection | null = null;
-  private async client(): Promise<[Client, Connection]> {
-    await this.stop();
-
-    this._client = new Client({
-      ...this.clientConfig,
-      replication: 'database',
-    } as ReplicationClientConfig);
-
-    await this._client.connect();
-    // @ts-ignore
-    this._connection = this._client.connection;
-
-    this._client.on('error', (e) => this.emit('error', e));
-
-    return [this._client!, this._connection!];
-  }
+  private generation = 0;
+  private closing: Promise<void> = Promise.resolve();
+  private cancelSetup?: () => void;
 
   private _stop: boolean = true;
   public isStop(): boolean {
@@ -96,24 +89,26 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
   private _processing: boolean = false;
 
   public async stop(): Promise<this> {
+    ++this.generation;
+    this.cancelSetup?.();
+    this.cancelSetup = undefined;
     this._stop = true;
-
-    // Clear flow control queue
     this._messageQueue = [];
     this._processing = false;
-
-    // End the client before removing listeners so the subscribe() promise
-    // can resolve/reject properly when the connection closes.
-    await this._client?.end();
-
-    this._connection?.removeAllListeners();
-    this._connection = null;
-
-    this._client?.removeAllListeners();
-    this._client = null;
-
     this.checkStandbyStatus(false);
 
+    // Concurrent stops share teardown. Never clean up a replacement client's listeners.
+    const client = this._client;
+    const connection = this._connection;
+    this._client = null;
+    this._connection = null;
+    if (client) {
+      this.closing = client.end().finally(() => {
+        connection?.removeAllListeners();
+        client.removeAllListeners();
+      });
+    }
+    await this.closing;
     return this;
   }
 
@@ -132,18 +127,56 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
    * @param uptoLsn
    */
   async subscribe(plugin: AbstractPlugin, slotName: string, uptoLsn?: string): Promise<this> {
+    const stopped = this.stop();
+    const generation = this.generation;
+    const current = () => generation === this.generation;
+    await stopped;
+    if (!current()) return this;
+
     try {
-      const [client, connection] = await this.client();
+      const client = new Client({ ...this.clientConfig, replication: 'database' } as ReplicationClientConfig);
+      this._client = client;
+      // pg may leave connect() pending when end() interrupts the handshake.
+      // Route setup errors through one promise even if a query rejects as well.
+      let fail!: (error: Error) => void;
+      const cancelled = new Promise<void>((resolve, reject) => {
+        this.cancelSetup = resolve;
+        fail = reject;
+      });
+      client.on('error', fail);
+      await Promise.race([cancelled, client.connect()]);
+      if (!current()) return this;
+      const connection = (client as Client & { connection: Connection }).connection;
+      this._connection = connection;
+
+      if (this.config.beforeSubscribe) {
+        const result = await Promise.race([
+          cancelled,
+          this.config.beforeSubscribe(client, { slotName, pluginName: plugin.name }),
+        ]);
+        if (!current()) return this;
+        if (result !== undefined) {
+          if (uptoLsn !== undefined) throw new Error('Cannot specify both uptoLsn and beforeSubscribe startLsn');
+          if (typeof result?.startLsn !== 'string' || !/^[0-9a-f]{1,8}\/[0-9a-f]{1,8}$/i.test(result.startLsn))
+            throw new Error('Invalid beforeSubscribe startLsn');
+          uptoLsn = result.startLsn;
+        }
+      }
+      this.cancelSetup = undefined;
+      client.off('error', fail);
+      client.on('error', (e) => this.emit('error', e));
       this._lastLsn = uptoLsn || this._lastLsn;
 
       // check replicationStart
       connection.once('replicationStart', () => {
+        if (!current()) return;
         this._stop = false;
-        this.emit('start');
         this.checkStandbyStatus(true);
+        this.emit('start');
       });
 
       connection.on('copyData', ({ chunk: buffer }: { length: number; chunk: Buffer; name: string }) => {
+        if (!current()) return;
         if (buffer[0] != 0x77 && buffer[0] != 0x6b) {
           console.warn('Unknown message', buffer[0]);
           return;
@@ -170,16 +203,17 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
           const shouldRespond = !!buffer.readInt8(17);
           this.emit('heartbeat', lsn, timestamp, shouldRespond);
         }
-        this._lastLsn = lsn;
+        if (current()) this._lastLsn = lsn;
       });
 
-      return plugin.start(client, slotName, this._lastLsn || '0/00000000').catch(e => {
-        if (!this._stop || !/Connection\s+terminated/i.test(e?.toString()))
+      return plugin.start(client, slotName, this.lastLsn()).catch((e) => {
+        if ((current() && !this._stop) || !/Connection\s+terminated/i.test(e?.toString()))
           throw e;
       });
     } catch (e) {
+      if (!current()) return this;
       await this.stop();
-      this.emit('error', e);
+      if (this.listenerCount('error')) this.emit('error', e);
       throw e;
     }
   }
@@ -198,6 +232,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
   private _processQueue(): void {
     if (this._processing || this._stop) return;
     this._processing = true;
+    const generation = this.generation;
 
     // Pause the stream to prevent buffer overflow
     // @ts-ignore - accessing internal stream property
@@ -210,10 +245,12 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
         try {
           // Wait for all listeners to complete (supports async handlers)
           await this.emitAsync('data', message.lsn, message.data);
+          if (generation !== this.generation) return;
           await this._acknowledge(message.lsn);
         } catch (e) {
           this.emit('error', e);
         }
+        if (generation !== this.generation) return;
       }
 
       this._processing = false;
