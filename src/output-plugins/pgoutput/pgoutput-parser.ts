@@ -60,7 +60,7 @@ export class PgoutputParser {
       tag: 'begin',
       commitLsn: reader.readLsn(),
       commitTime: reader.readTime(),
-      xid: reader.readInt32(),
+      xid: reader.readUint32(),
     };
   }
 
@@ -73,7 +73,7 @@ export class PgoutputParser {
   }
 
   private msgType(reader: BinaryReader): MessageType {
-    const typeOid = reader.readInt32();
+    const typeOid = reader.readUint32();
     const typeSchema = reader.readString();
     const typeName = reader.readString();
 
@@ -86,7 +86,7 @@ export class PgoutputParser {
   private msgRelation(reader: BinaryReader): MessageRelation {
     // lsn expected to be null
     // https://github.com/postgres/postgres/blob/27b77ecf9f4d5be211900eda54d8155ada50d696/src/backend/replication/walsender.c#L1342
-    const relationOid = reader.readInt32();
+    const relationOid = reader.readUint32();
     const schema = reader.readString();
     const name = reader.readString();
     const replicaIdentity = this.readRelationReplicaIdentity(reader);
@@ -130,7 +130,7 @@ export class PgoutputParser {
   private readRelationColumn(reader: BinaryReader): RelationColumn {
     const flags = reader.readUint8();
     const name = reader.readString();
-    const typeOid = reader.readInt32();
+    const typeOid = reader.readUint32();
     const typeMod = reader.readInt32();
 
     return {
@@ -146,7 +146,7 @@ export class PgoutputParser {
   }
 
   private msgInsert(reader: BinaryReader): MessageInsert {
-    const relation = this._relationCache.get(reader.readInt32());
+    const relation = this._relationCache.get(reader.readUint32());
 
     if (!relation) {
       throw Error('missing relation');
@@ -162,7 +162,7 @@ export class PgoutputParser {
   }
 
   private msgUpdate(reader: BinaryReader): MessageUpdate {
-    const relation = this._relationCache.get(reader.readInt32());
+    const relation = this._relationCache.get(reader.readUint32());
 
     if (!relation) {
       throw Error('missing relation');
@@ -191,7 +191,7 @@ export class PgoutputParser {
   }
 
   private msgDelete(reader: BinaryReader): MessageDelete {
-    const relation = this._relationCache.get(reader.readInt32());
+    const relation = this._relationCache.get(reader.readUint32());
 
     if (!relation) {
       throw Error('missing relation');
@@ -276,7 +276,7 @@ export class PgoutputParser {
       tag: 'truncate',
       cascade: Boolean(flags & 0b1),
       restartIdentity: Boolean(flags & 0b10),
-      relations: reader.array(nrels, () => this._relationCache.get(reader.readInt32()) as MessageRelation),
+      relations: reader.array(nrels, () => this._relationCache.get(reader.readUint32()) as MessageRelation),
     };
   }
 
