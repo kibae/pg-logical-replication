@@ -246,7 +246,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
         } else if (buffer[0] == 0x6b) {
           // Primary keepalive message
           const timestamp = Math.floor(
-            buffer.readUInt32BE(9) * 4294967.296 + buffer.readUInt32BE(13) / 1000 + 946080000000
+            buffer.readUInt32BE(9) * 4294967.296 + buffer.readUInt32BE(13) / 1000 + 946684800000
           );
           const shouldRespond = !!buffer.readInt8(17);
           this.emit('heartbeat', lsn, timestamp, shouldRespond);
@@ -344,9 +344,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
     const [upperWAL, lowerWAL]: [number, number] = [parseInt(slice[0], 16), parseInt(slice[1], 16)];
 
     // Timestamp as microseconds since midnight 2000-01-01
-    const now = Date.now() - 946080000000;
-    const upperTimestamp = Math.floor(now / 4294967.296);
-    const lowerTimestamp = Math.floor(now - upperTimestamp * 4294967.296);
+    const now = (BigInt(Date.now()) - BigInt(946684800000)) * BigInt(1000);
 
     // Keepalive and pgoutput commit LSNs already identify the exclusive end of WAL.
     // Adding one can acknowledge unwritten WAL and prevent failover slot synchronization.
@@ -367,8 +365,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
     response.writeUInt32BE(lowerWAL, 21);
 
     // Timestamp as microseconds since midnight 2000-01-01
-    response.writeUInt32BE(upperTimestamp, 25);
-    response.writeUInt32BE(lowerTimestamp, 29);
+    response.writeBigInt64BE(now, 25);
 
     // If 1, requests server to respond immediately - can be used to verify connectivity
     response.writeInt8(ping ? 1 : 0, 33);
