@@ -238,6 +238,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
             // Flow control enabled: queue the message and process sequentially
             this._messageQueue.push({ lsn, data: plugin.parse(buffer.subarray(25)) });
             this._processQueue();
+            return; // The queue advances the position once the message is handled
           } else {
             // Original behavior: emit immediately
             this.emit('data', lsn, plugin.parse(buffer.subarray(25)));
@@ -251,7 +252,8 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
           const shouldRespond = !!buffer.readInt8(17);
           this.emit('heartbeat', lsn, timestamp, shouldRespond);
         }
-        if (current()) this._lastLsn = lsn;
+        // A keepalive must not move the position past messages that are still queued
+        if (current() && !this._processing) this.advanceLastLsn(lsn);
       });
 
       return plugin.start(client, slotName, this.lastLsn()).catch((e) => {
@@ -264,6 +266,11 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
       if (this.listenerCount('error')) this.emit('error', e);
       throw e;
     }
+  }
+
+  private advanceLastLsn(lsn: string) {
+    // Relation and type messages carry no position (0/0)
+    if (lsn !== '0/0') this._lastLsn = lsn;
   }
 
   private async _acknowledge(lsn: string) {
@@ -299,6 +306,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
           this.emit('error', e);
         }
         if (generation !== this.generation) return;
+        this.advanceLastLsn(message.lsn);
       }
 
       this._processing = false;
@@ -325,10 +333,9 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
         if (this._stop) return;
 
         if (
-          this._lastLsn &&
           Date.now() - this.lastStandbyStatusUpdatedTime > this.config.acknowledge!.timeoutSeconds * 1000
         )
-          await this.acknowledge(this._lastLsn);
+          await this.acknowledge(this.lastLsn());
       }, 1000);
   }
 
