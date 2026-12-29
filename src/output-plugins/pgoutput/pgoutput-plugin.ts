@@ -1,6 +1,6 @@
 import { Client } from 'pg';
 
-import { AbstractPlugin } from '../abstract.plugin.js';
+import { AbstractPlugin, quoteLiteral } from '../abstract.plugin.js';
 import { PgoutputParser } from './pgoutput-parser.js';
 import { Message, Options } from './pgoutput.types.js';
 
@@ -24,7 +24,7 @@ export class PgoutputPlugin extends AbstractPlugin<Options> {
   start(client: Client, slotName: string, lastLsn: string): Promise<any> {
     const options = [
       `proto_version '${this.options.protoVersion}'`,
-      `publication_names '${this.options.publicationNames.join(',')}'`,
+      `publication_names ${quoteLiteral(this.options.publicationNames.join(','))}`,
       `messages '${this.options.messages ?? false}'`,
     ];
 
