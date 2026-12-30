@@ -1,3 +1,4 @@
+import type { Client } from 'pg';
 import { LogicalReplicationService } from '../logical-replication-service.js';
 import { Pgoutput, PgoutputPlugin } from '../output-plugins/pgoutput/index.js';
 import { Wal2JsonPlugin } from '../output-plugins/wal2json/wal2json-plugin.js';
@@ -67,5 +68,36 @@ describe('plugin option values', () => {
     await client.query(`INSERT INTO "its" VALUES (1)`);
     await sleep(300);
     expect(tags).toEqual(['begin', 'relation', 'insert', 'commit']);
+  });
+});
+
+describe('START_REPLICATION commands', () => {
+  const start = 'START_REPLICATION SLOT "slot" LOGICAL 0/0';
+
+  async function command(plugin: Wal2JsonPlugin | PgoutputPlugin): Promise<string> {
+    const query = jest.fn();
+    await plugin.start({ query } as unknown as Client, 'slot', '0/0');
+    expect(query).toHaveBeenCalledTimes(1);
+    return query.mock.calls[0][0];
+  }
+
+  it('preserves explicit false and empty string options', async () => {
+    const plugin = new Wal2JsonPlugin({ includeTypes: false, filterTables: '' });
+    expect(await command(plugin)).toBe(`${start} ("include-types" 'off' , "filter-tables" '')`);
+  });
+
+  it('omits the option list when all values are undefined', async () => {
+    const plugin = new Wal2JsonPlugin({ includeTypes: undefined, filterTables: undefined });
+    expect(await command(plugin)).toBe(start);
+  });
+
+  it('doubles every quote and preserves wal2json filter escapes', async () => {
+    const plugin = new Wal2JsonPlugin({ addTables: "public.a\\'b\\'c" });
+    expect(await command(plugin)).toBe(`${start} ("add-tables" 'public.a\\''b\\''c')`);
+  });
+
+  it('doubles every quote across publication names', async () => {
+    const plugin = new PgoutputPlugin({ protoVersion: 1, publicationNames: ["a'b", "c'd"] });
+    expect(await command(plugin)).toBe(`${start} (proto_version '1', publication_names 'a''b,c''d', messages 'false')`);
   });
 });
