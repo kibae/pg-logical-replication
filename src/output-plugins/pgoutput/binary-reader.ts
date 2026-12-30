@@ -6,7 +6,8 @@
 declare const TextDecoder: typeof import('util').TextDecoder
 
 // should not use { fatal: true } because ErrorResponse can use invalid utf8 chars
-const textDecoder = new TextDecoder()
+// ignoreBOM keeps a leading U+FEFF, which is part of the column value
+const textDecoder = new TextDecoder('utf-8', { ignoreBOM: true })
 
 // https://www.postgresql.org/docs/14/protocol-message-types.html
 export class BinaryReader {
