@@ -56,6 +56,7 @@ describe('plugin option values', () => {
     client = await TestClient.New('slot_options_pgoutput', 'pgoutput');
     await client.query(`CREATE TABLE "its" (id int PRIMARY KEY)`);
     await client.query(`CREATE PUBLICATION "o'pub" FOR TABLE "its"`);
+    await client.createSlot();
     const tags: string[] = [];
     service.on('data', (_, log: Pgoutput.Message) => {
       tags.push(log.tag);
