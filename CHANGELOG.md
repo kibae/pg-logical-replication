@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- For decoderbufs output, use `ProtocolBuffers.DecodedRowMessage`, `DecodedDatumMessage` and `DecodedTypeInfo` with camelCase fields, byte arrays and `Int64` values. The legacy snake_case types remain available but are deprecated (#254).
+
 ## v2.7.0 (Unreleased)
 
 - Pass plugin values without manually doubling SQL single quotes. Keep backslashes required by wal2json filters.
