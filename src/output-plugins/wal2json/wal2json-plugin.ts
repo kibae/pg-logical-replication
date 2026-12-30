@@ -1,5 +1,5 @@
 import { Client } from 'pg';
-import { AbstractPlugin } from '../abstract.plugin.js';
+import { AbstractPlugin, quoteLiteral } from '../abstract.plugin.js';
 import { StringOptionKeys, Wal2JsonPluginOptions } from './wal2json-plugin-options.type.js';
 
 /**
@@ -18,7 +18,9 @@ export class Wal2JsonPlugin extends AbstractPlugin<Wal2JsonPluginOptions> {
   async start(client: Client, slotName: string, lastLsn: string): Promise<any> {
     const options: string[] = [];
     Object.entries(this.options).map(([key, value]) => {
-      if (StringOptionKeys.includes(key as keyof Wal2JsonPluginOptions)) options.push(`"${dashCase(key)}" '${value}'`);
+      // An undefined option is not set. Leave the default to wal2json.
+      if (value === undefined) return;
+      if (StringOptionKeys.includes(key as keyof Wal2JsonPluginOptions)) options.push(`"${dashCase(key)}" ${quoteLiteral(value)}`);
       else options.push(`"${dashCase(key)}" '${value ? 'on' : 'off'}'`);
     });
 
