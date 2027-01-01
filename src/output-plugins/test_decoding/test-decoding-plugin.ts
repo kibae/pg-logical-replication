@@ -1,7 +1,6 @@
 import { Client } from 'pg';
 import { AbstractPlugin } from '../abstract.plugin.js';
-
-const decoder = require('./decoder');
+import * as decoder from './decoder.js';
 
 export interface TestDecodingPluginOptions {
   /**
@@ -59,6 +58,6 @@ export class TestDecodingPlugin extends AbstractPlugin<TestDecodingPluginOptions
   }
 
   parse(buffer: Buffer): any {
-    return decoder.parse(buffer.toString(), {});
+    return decoder.parse(buffer.toString());
   }
 }
