@@ -213,6 +213,14 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
       this.setupError = undefined;
       client.off('error', fail);
       client.on('error', (e) => this.emit('error', e));
+      client.once('end', () =>
+        // Let subscribe() settle first. It reports an unexpected end.
+        setImmediate(() => {
+          if (!current()) return;
+          this._stop = true;
+          this.checkStandbyStatus(false);
+        })
+      );
       this._lastLsn = uptoLsn || this._lastLsn;
 
       // check replicationStart
