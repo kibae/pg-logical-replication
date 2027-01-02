@@ -212,7 +212,12 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
       this.cancelSetup = undefined;
       this.setupError = undefined;
       client.off('error', fail);
-      client.on('error', (e) => this.emit('error', e));
+      client.on('error', (e) => {
+        if (current()) this.emit('error', e);
+      });
+      let rejectParse!: (error: Error) => void;
+      const parseFailure = new Promise<never>((_, reject) => (rejectParse = reject));
+      let teardown: Promise<this> | undefined;
       this._lastLsn = uptoLsn || this._lastLsn;
 
       // check replicationStart
@@ -233,15 +238,29 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
           buffer.readUInt32BE(1).toString(16).toUpperCase() + '/' + buffer.readUInt32BE(5).toString(16).toUpperCase();
 
         if (buffer[0] == 0x77) {
-          // XLogData
+          // Keep application listener errors outside the decoder boundary.
+          let data;
+          try {
+            data = plugin.parse(buffer.subarray(25));
+          } catch (cause) {
+            if (!current()) return;
+            const error = cause instanceof Error ? cause : new Error('Plugin parse failed', { cause });
+            // Settle before end() can settle the replication query. stop() invalidates
+            // this generation synchronously, including any buffered copyData.
+            rejectParse(error);
+            teardown = this.stop();
+            if (this.listenerCount('error')) this.emit('error', error);
+            return;
+          }
+          if (!current()) return;
           if (this.config.flowControl!.enabled) {
             // Flow control enabled: queue the message and process sequentially
-            this._messageQueue.push({ lsn, data: plugin.parse(buffer.subarray(25)) });
+            this._messageQueue.push({ lsn, data });
             this._processQueue();
           } else {
             // Original behavior: emit immediately
-            this.emit('data', lsn, plugin.parse(buffer.subarray(25)));
-            this._acknowledge(lsn);
+            this.emit('data', lsn, data);
+            if (current()) this._acknowledge(lsn);
           }
         } else if (buffer[0] == 0x6b) {
           // Primary keepalive message
@@ -254,9 +273,14 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
         if (current()) this._lastLsn = lsn;
       });
 
-      return plugin.start(client, slotName, this.lastLsn()).catch((e) => {
+      const replication = plugin.start(client, slotName, this.lastLsn()).catch((e) => {
         if ((current() && !this._stop) || !/Connection\s+terminated/i.test(e?.toString()))
           throw e;
+      });
+      return Promise.race([parseFailure, replication]).catch(async (error) => {
+        // Preserve the decoder error even if the connection also fails to close.
+        if (teardown) await teardown.catch(() => {});
+        throw error;
       });
     } catch (e) {
       if (!current()) return this;
@@ -296,7 +320,7 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
           if (generation !== this.generation) return;
           await this._acknowledge(message.lsn);
         } catch (e) {
-          this.emit('error', e);
+          if (generation === this.generation) this.emit('error', e);
         }
         if (generation !== this.generation) return;
       }
@@ -320,9 +344,10 @@ export class LogicalReplicationService extends EventEmitter2 implements LogicalR
       clearInterval(this.checkStandbyStatusTimer);
       this.checkStandbyStatusTimer = null;
     }
+    const generation = this.generation;
     if (this.config.acknowledge!.timeoutSeconds > 0 && enable)
       this.checkStandbyStatusTimer = setInterval(async () => {
-        if (this._stop) return;
+        if (generation !== this.generation || this._stop) return;
 
         if (
           this._lastLsn &&

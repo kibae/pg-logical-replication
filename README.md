@@ -174,6 +174,11 @@ const service = new LogicalReplicationService({
   function.
 - `uptoLsn` (optional) The starting point of the data to be streamed.
 
+If a plugin throws while decoding a record, the service stops that subscription and rejects
+`subscribe()`. An attached `error` listener receives the same error once. Catch the rejection
+even with a listener. The service does not acknowledge the failed record or advance
+`lastLsn()` for it. Use your own durable checkpoint when retrying asynchronous work.
+
 #### Temporary slots with `beforeSubscribe` (2.7.0)
 
 On each subscription, the service awaits `beforeSubscribe` on the same connection that will stream changes.
@@ -302,6 +307,12 @@ service.on('data', async (lsn: string, log: Pgoutput.Message) => {
 ### 4-3. `ProtocolBuffersPlugin` for [decoderbufs](https://github.com/debezium/postgres-decoderbufs)
 
 ### 4-4. `TestDecodingPlugin` for [test_decoding](https://www.postgresql.org/docs/current/test-decoding.html) (Not recommended)
+
+Row values remain strings or `null`, including PostgreSQL array literals as strings.
+For updates with an old key, `oldKeys` holds the previous fields and `data` holds the new tuple.
+`TRUNCATE` records expose `tables` (schema/table pairs), `restartSequences` and `cascade`.
+Text logical messages have `action: 'MESSAGE'`, `transactional`, `prefix`, `size` (bytes) and `content`.
+Unsupported records raise a `SyntaxError`. Streamed transactions and two-phase decoding are unsupported.
 
 ## 5. Run the PostgreSQL 19 integration tests
 
